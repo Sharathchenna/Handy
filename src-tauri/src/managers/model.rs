@@ -27,6 +27,8 @@ pub enum EngineType {
     GigaAM,
     Canary,
     Cohere,
+    #[cfg(feature = "nemotron")]
+    Nemotron,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -318,12 +320,75 @@ impl ModelManager {
                 accuracy_score: 0.80,
                 speed_score: 0.85,
                 supports_translation: false,
-                is_recommended: true,
+                // Nemotron supersedes Parakeet V3 as the recommended default when
+                // the engine is compiled in. Parakeet V3 stays available so users
+                // who already downloaded it aren't stranded.
+                is_recommended: !cfg!(feature = "nemotron"),
                 supported_languages: parakeet_v3_languages,
                 supports_language_selection: false,
                 is_custom: false,
             },
         );
+
+        // NVIDIA Nemotron 3.5 streaming ASR (cache-aware FastConformer-RNNT with
+        // language-ID prompt conditioning). Multilingual with explicit language
+        // selection, decoded by the `parakeet-rs` crate (the `nemotron` feature).
+        // The ONNX bundle uses parakeet-rs's layout (encoder.onnx + encoder.onnx.data,
+        // decoder_joint.onnx, tokenizer.model) from
+        // altunenes/parakeet-rs/nemotron-3.5-asr-streaming-0.6b-onnx. That bundle is
+        // fp32 (~2.6 GB); see scripts/nemotron/README.md to int8-quantize it (~600 MB)
+        // and host it, then fill in the URL/sha/size below (currently placeholders).
+        #[cfg(feature = "nemotron")]
+        {
+            // 40 language-locales, normalized to base ISO 639-1 codes. Tiers per the
+            // model card: 19 transcription-ready + 13 broad-coverage + 8 adaptation.
+            let nemotron_languages: Vec<String> = vec![
+                "en", "es", "fr", "de", "it", "pt", "nl", "pl", "ru", "uk", "cs", "sk", "sl", "hr",
+                "bg", "ro", "hu", "fi", "sv", "da", "el", "lt", "lv", "et", "mt", "ja", "ko", "zh",
+                "ar", "tr", "vi", "id", "ms", "th", "hi", "he", "ca", "no", "is", "ga",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect();
+
+            available_models.insert(
+                "nemotron-3.5-asr-streaming-0.6b".to_string(),
+                ModelInfo {
+                    id: "nemotron-3.5-asr-streaming-0.6b".to_string(),
+                    name: "Nemotron 3.5 Streaming".to_string(),
+                    description:
+                        "NVIDIA streaming ASR. Multilingual (40 locales) with punctuation."
+                            .to_string(),
+                    filename: "nemotron-3.5-asr-streaming-0.6b-onnx".to_string(), // Directory name
+                    // TODO(nemotron): replace with the hosted URL produced by
+                    // scripts/nemotron/package_model.sh once the bundle is uploaded.
+                    url: Some(
+                        "https://blob.handy.computer/nemotron-3.5-asr-streaming-0.6b-onnx.tar.gz"
+                            .to_string(),
+                    ),
+                    // sha256 of the int4 bundle produced by build_int4_bundle.sh.
+                    // Only verified when downloading; ignored for a manual install.
+                    sha256: Some(
+                        "648aaaf0fc48a3be5d3f11b23d013c2a61eb8fb9196cbd1c29034923c04dc739"
+                            .to_string(),
+                    ),
+                    // int4-quantized bundle, 627 MB (build_int4_bundle.sh output).
+                    size_mb: 627,
+                    is_downloaded: false,
+                    is_downloading: false,
+                    partial_size: 0,
+                    is_directory: true,
+                    engine_type: EngineType::Nemotron,
+                    accuracy_score: 0.82,
+                    speed_score: 0.88,
+                    supports_translation: false,
+                    is_recommended: true,
+                    supported_languages: nemotron_languages,
+                    supports_language_selection: true,
+                    is_custom: false,
+                },
+            );
+        }
 
         available_models.insert(
             "moonshine-base".to_string(),

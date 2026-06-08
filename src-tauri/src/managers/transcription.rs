@@ -6,6 +6,8 @@ use crate::settings::{
 };
 use anyhow::Result;
 use log::{debug, error, info, warn};
+#[cfg(feature = "nemotron")]
+use parakeet_rs::{Nemotron, NemotronMode};
 use serde::Serialize;
 use specta::Type;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -45,6 +47,55 @@ enum LoadedEngine {
     GigaAM(GigaAMModel),
     Canary(CanaryModel),
     Cohere(CohereModel),
+    #[cfg(feature = "nemotron")]
+    Nemotron(Nemotron),
+}
+
+/// Map Handy's language code (base ISO 639-1, or the `zh-Hans`/`zh-Hant`
+/// variants) to a parakeet-rs Nemotron locale prompt code. Unmapped languages
+/// (and "auto") return "auto" so the model self-detects.
+#[cfg(feature = "nemotron")]
+fn nemotron_lang_code(lang: &str) -> &'static str {
+    match lang {
+        "en" => "en-US",
+        "es" => "es-ES",
+        "fr" => "fr-FR",
+        "de" => "de-DE",
+        "it" => "it-IT",
+        "pt" => "pt-BR",
+        "nl" => "nl-NL",
+        "pl" => "pl-PL",
+        "ru" => "ru-RU",
+        "uk" => "uk-UA",
+        "cs" => "cs-CZ",
+        "sk" => "sk-SK",
+        "sl" => "sl-SI",
+        "hr" => "hr-HR",
+        "bg" => "bg-BG",
+        "ro" => "ro-RO",
+        "hu" => "hu-HU",
+        "fi" => "fi-FI",
+        "sv" => "sv-SE",
+        "da" => "da-DK",
+        "el" => "el-GR",
+        "lt" => "lt-LT",
+        "lv" => "lv-LV",
+        "et" => "et-EE",
+        "mt" => "mt-MT",
+        "ja" => "ja-JP",
+        "ko" => "ko-KR",
+        "zh" | "zh-Hans" => "zh-CN",
+        "zh-Hant" => "zh-TW",
+        "ar" => "ar-AR",
+        "tr" => "tr-TR",
+        "vi" => "vi-VN",
+        "id" => "id-ID",
+        "ms" => "ms-MY",
+        "th" => "th-TH",
+        "hi" => "hi-IN",
+        "he" => "he-IL",
+        _ => "auto",
+    }
 }
 
 /// RAII guard that clears the `is_loading` flag and notifies waiters on drop.
@@ -174,6 +225,45 @@ impl TranscriptionManager {
     pub fn is_model_loaded(&self) -> bool {
         let engine = self.lock_engine();
         engine.is_some()
+    }
+
+    /// Whether the currently-loaded model supports live preview transcription.
+    /// Only streaming-capable engines (Nemotron) qualify.
+    pub fn supports_streaming_preview(&self) -> bool {
+        #[cfg(feature = "nemotron")]
+        {
+            return matches!(*self.lock_engine(), Some(LoadedEngine::Nemotron(_)));
+        }
+        #[cfg(not(feature = "nemotron"))]
+        {
+            false
+        }
+    }
+
+    /// Transcribe the partial audio captured so far for a live preview. Returns
+    /// `None` when the loaded model isn't streaming-capable or the engine isn't
+    /// ready. This is best-effort and must not disturb the final transcription.
+    #[cfg(feature = "nemotron")]
+    pub fn preview_transcribe(&self, samples: &[f32], language: &str) -> Option<String> {
+        let mut guard = self.lock_engine();
+        let LoadedEngine::Nemotron(engine) = guard.as_mut()? else {
+            return None;
+        };
+        if engine.mode() == NemotronMode::Multilingual {
+            let _ = engine.set_target_lang(nemotron_lang_code(language));
+        }
+        match engine.transcribe_audio(samples) {
+            Ok(text) => Some(text),
+            Err(e) => {
+                debug!("Preview transcription failed: {}", e);
+                None
+            }
+        }
+    }
+
+    #[cfg(not(feature = "nemotron"))]
+    pub fn preview_transcribe(&self, _samples: &[f32], _language: &str) -> Option<String> {
+        None
     }
 
     /// Atomically check whether a model load is in progress and, if not, mark
@@ -376,6 +466,19 @@ impl TranscriptionManager {
                     anyhow::anyhow!(error_msg)
                 })?;
                 LoadedEngine::Cohere(engine)
+            }
+            #[cfg(feature = "nemotron")]
+            EngineType::Nemotron => {
+                // parakeet-rs loads the directory of ONNX graphs (encoder.onnx +
+                // .data, decoder_joint.onnx, tokenizer.model) and auto-detects the
+                // English-only vs multilingual variant. CPU by default; falls back
+                // from any GPU EP automatically.
+                let engine = Nemotron::from_pretrained(&model_path, None).map_err(|e| {
+                    let error_msg = format!("Failed to load nemotron model {}: {}", model_id, e);
+                    emit_loading_failed(&error_msg);
+                    anyhow::anyhow!(error_msg)
+                })?;
+                LoadedEngine::Nemotron(engine)
             }
         };
 
@@ -628,6 +731,34 @@ impl TranscriptionManager {
                             cohere_engine
                                 .transcribe(&audio, &options)
                                 .map_err(|e| anyhow::anyhow!("Cohere transcription failed: {}", e))
+                        }
+                        #[cfg(feature = "nemotron")]
+                        LoadedEngine::Nemotron(nemotron_engine) => {
+                            // The multilingual variant takes a language-ID prompt.
+                            // Map Handy's selected language to a parakeet-rs locale
+                            // code; "auto" (or anything unmapped) lets the model
+                            // self-detect. No-op on the English-only variant.
+                            if nemotron_engine.mode() == NemotronMode::Multilingual {
+                                let target = nemotron_lang_code(&validated_language);
+                                if let Err(e) = nemotron_engine.set_target_lang(target) {
+                                    warn!(
+                                        "Nemotron set_target_lang('{}') failed: {}; using auto",
+                                        target, e
+                                    );
+                                    let _ = nemotron_engine.set_target_lang("auto");
+                                }
+                            }
+                            // Whole-buffer decode; parakeet-rs resets streaming
+                            // state internally on each call.
+                            nemotron_engine
+                                .transcribe_audio(&audio)
+                                .map(|text| transcribe_rs::TranscriptionResult {
+                                    text,
+                                    segments: None,
+                                })
+                                .map_err(|e| {
+                                    anyhow::anyhow!("Nemotron transcription failed: {}", e)
+                                })
                         }
                     }
                 },

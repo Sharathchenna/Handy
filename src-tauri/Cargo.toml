@@ -12,6 +12,15 @@ incremental = true # Compile your binary in smaller steps.
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = []
+# Enables the NVIDIA Nemotron 3.5 multilingual streaming ASR engine, backed by the
+# `parakeet-rs` crate (which decodes the cache-aware FastConformer-RNNT graphs via
+# `ort`, the same ONNX Runtime version transcribe-rs already uses). OFF by default
+# so the standard build doesn't pull the extra dependency / large model.
+# See scripts/nemotron/README.md. Build/run with `--features nemotron`.
+nemotron = ["dep:parakeet-rs"]
+
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
@@ -70,6 +79,9 @@ tar = "0.4.44"
 flate2 = "1.0"
 sha2 = "0.10"
 transcribe-rs = { version = "0.3.8", features = ["whisper-cpp", "onnx"] }
+# Nemotron 3.5 streaming ASR engine (optional; enabled by the `nemotron` feature).
+# Uses ort 2.0.0-rc.12 — the same version transcribe-rs resolves to, so they unify.
+parakeet-rs = { version = "0.3.6", optional = true }
 handy-keys = "0.2.4"
 ferrous-opencc = "0.2.3"
 clap = { version = "4", features = ["derive"] }

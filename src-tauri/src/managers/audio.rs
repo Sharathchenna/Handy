@@ -117,16 +117,28 @@ pub enum MicrophoneMode {
 
 /* ──────────────────────────────────────────────────────────────── */
 
+/// Shared accumulator of resampled 16kHz speech frames captured during a
+/// recording, used to drive a live transcription preview. `active` gates
+/// capture so the recorder's partial callback is a no-op outside a streaming
+/// session.
+#[derive(Default)]
+pub struct LiveSamples {
+    active: bool,
+    samples: Vec<f32>,
+}
+
 fn create_audio_recorder(
     vad_path: &str,
     app_handle: &tauri::AppHandle,
+    live: Arc<Mutex<LiveSamples>>,
 ) -> Result<AudioRecorder, anyhow::Error> {
     let silero = SileroVad::new(vad_path, 0.3)
         .map_err(|e| anyhow::anyhow!("Failed to create SileroVad: {}", e))?;
     let smoothed_vad = SmoothedVad::new(Box::new(silero), 15, 15, 2);
 
-    // Recorder with VAD plus a spectrum-level callback that forwards updates to
-    // the frontend.
+    // Recorder with VAD, a spectrum-level callback that forwards updates to the
+    // frontend, and a partial callback that accumulates speech frames for the
+    // live preview (only while a streaming session is active).
     let recorder = AudioRecorder::new()
         .map_err(|e| anyhow::anyhow!("Failed to create AudioRecorder: {}", e))?
         .with_vad(Box::new(smoothed_vad))
@@ -134,6 +146,12 @@ fn create_audio_recorder(
             let app_handle = app_handle.clone();
             move |levels| {
                 utils::emit_levels(&app_handle, &levels);
+            }
+        })
+        .with_partial_callback(move |frame| {
+            let mut l = live.lock().unwrap();
+            if l.active {
+                l.samples.extend_from_slice(frame);
             }
         });
 
@@ -153,6 +171,7 @@ pub struct AudioRecordingManager {
     is_recording: Arc<Mutex<bool>>,
     did_mute: Arc<Mutex<bool>>,
     close_generation: Arc<AtomicU64>,
+    live: Arc<Mutex<LiveSamples>>,
 }
 
 impl AudioRecordingManager {
@@ -176,6 +195,7 @@ impl AudioRecordingManager {
             is_recording: Arc::new(Mutex::new(false)),
             did_mute: Arc::new(Mutex::new(false)),
             close_generation: Arc::new(AtomicU64::new(0)),
+            live: Arc::new(Mutex::new(LiveSamples::default())),
         };
 
         // Always-on?  Open immediately.
@@ -277,9 +297,31 @@ impl AudioRecordingManager {
             *recorder_opt = Some(create_audio_recorder(
                 vad_path.to_str().unwrap(),
                 &self.app_handle,
+                self.live.clone(),
             )?);
         }
         Ok(())
+    }
+
+    /* ---------- live preview capture --------------------------------------- */
+
+    /// Begin accumulating speech frames for a live transcription preview.
+    pub fn begin_live_capture(&self) {
+        let mut l = self.live.lock().unwrap();
+        l.active = true;
+        l.samples.clear();
+    }
+
+    /// Stop accumulating and discard any buffered preview samples.
+    pub fn end_live_capture(&self) {
+        let mut l = self.live.lock().unwrap();
+        l.active = false;
+        l.samples.clear();
+    }
+
+    /// Snapshot of the speech frames captured so far this session (16kHz mono).
+    pub fn live_snapshot(&self) -> Vec<f32> {
+        self.live.lock().unwrap().samples.clone()
     }
 
     pub fn start_microphone_stream(&self) -> Result<(), anyhow::Error> {

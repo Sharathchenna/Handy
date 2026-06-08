@@ -1,0 +1,11 @@
+# Local build artifacts produced by build_int4_bundle.sh / fetch_community_onnx.sh
+.venv/
+__pycache__/
+_dl/
+_int4_out/
+_parakeet_rs_dl/
+nemotron-3.5-asr-streaming-0.6b-onnx/
+nemotron-3.5-asr-streaming-0.6b-int4/
+*.tar.gz
+*.onnx
+*.onnx.data

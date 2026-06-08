@@ -460,6 +460,38 @@ impl ShortcutAction for TranscribeAction {
         if recording_error.is_none() {
             // Dynamically register the cancel shortcut in a separate task to avoid deadlock
             shortcut::register_cancel_shortcut(app);
+
+            // Live transcription preview: periodically transcribe the audio-so-far
+            // and stream it to the overlay. No-op for non-streaming models, and it
+            // never touches the final transcription/paste path.
+            rm.begin_live_capture();
+            {
+                let app_preview = app.clone();
+                let rm_preview = Arc::clone(&rm);
+                let tm_preview = Arc::clone(&tm);
+                let language = settings.selected_language.clone();
+                std::thread::spawn(move || {
+                    const MIN_SAMPLES: usize = 8000; // ~0.5s @ 16kHz before previewing
+                    let mut last = String::new();
+                    while rm_preview.is_recording() {
+                        std::thread::sleep(std::time::Duration::from_millis(600));
+                        if !tm_preview.supports_streaming_preview() {
+                            continue;
+                        }
+                        let snapshot = rm_preview.live_snapshot();
+                        if snapshot.len() < MIN_SAMPLES {
+                            continue;
+                        }
+                        if let Some(text) = tm_preview.preview_transcribe(&snapshot, &language) {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() && trimmed != last {
+                                last = trimmed.to_string();
+                                utils::emit_partial_transcription(&app_preview, trimmed);
+                            }
+                        }
+                    }
+                });
+            }
         } else {
             // Starting failed (for example due to blocked microphone permissions).
             // Revert UI state so we don't stay stuck in the recording overlay.
@@ -515,6 +547,9 @@ impl ShortcutAction for TranscribeAction {
 
         tauri::async_runtime::spawn(async move {
             let _guard = FinishGuard(ah.clone());
+            // Stop the live-preview capture; the final transcription below uses the
+            // recorder's own buffer and is unaffected.
+            rm.end_live_capture();
             debug!(
                 "Starting async transcription task for binding: {}",
                 binding_id

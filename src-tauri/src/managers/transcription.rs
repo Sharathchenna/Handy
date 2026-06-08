@@ -94,6 +94,7 @@ fn nemotron_lang_code(lang: &str) -> &'static str {
         "th" => "th-TH",
         "hi" => "hi-IN",
         "he" => "he-IL",
+        "no" => "no-NO",
         _ => "auto",
     }
 }

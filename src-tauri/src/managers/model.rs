@@ -345,7 +345,7 @@ impl ModelManager {
             let nemotron_languages: Vec<String> = vec![
                 "en", "es", "fr", "de", "it", "pt", "nl", "pl", "ru", "uk", "cs", "sk", "sl", "hr",
                 "bg", "ro", "hu", "fi", "sv", "da", "el", "lt", "lv", "et", "mt", "ja", "ko", "zh",
-                "ar", "tr", "vi", "id", "ms", "th", "hi", "he", "ca", "no", "is", "ga",
+                "ar", "tr", "vi", "id", "ms", "th", "hi", "he", "no",
             ]
             .into_iter()
             .map(String::from)

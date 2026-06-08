@@ -23,9 +23,12 @@ const RecordingOverlay: React.FC = () => {
   const direction = getLanguageDirection(i18n.language);
 
   useEffect(() => {
-    const setupEventListeners = async () => {
+    // Register listeners synchronously and keep their unlisten promises, so the
+    // cleanup below actually runs on unmount. (Returning a cleanup from an async
+    // function inside useEffect does NOT register it, leaking the listeners.)
+    const unlistenPromises = [
       // Listen for show-overlay event from Rust
-      const unlistenShow = await listen("show-overlay", async (event) => {
+      listen("show-overlay", async (event) => {
         // Sync language from settings each time overlay is shown
         await syncLanguageFromSettings();
         const overlayState = event.payload as OverlayState;
@@ -34,24 +37,21 @@ const RecordingOverlay: React.FC = () => {
         // transitions state, so stale text never lingers into transcribing.
         setPartial("");
         setIsVisible(true);
-      });
+      }),
 
       // Listen for hide-overlay event from Rust
-      const unlistenHide = await listen("hide-overlay", () => {
+      listen("hide-overlay", () => {
         setIsVisible(false);
         setPartial("");
-      });
+      }),
 
       // Listen for live transcription preview updates
-      const unlistenPartial = await listen<string>(
-        "partial-transcription",
-        (event) => {
-          setPartial(event.payload as string);
-        },
-      );
+      listen<string>("partial-transcription", (event) => {
+        setPartial(event.payload as string);
+      }),
 
       // Listen for mic-level updates
-      const unlistenLevel = await listen<number[]>("mic-level", (event) => {
+      listen<number[]>("mic-level", (event) => {
         const newLevels = event.payload as number[];
 
         // Apply smoothing to reduce jitter
@@ -62,18 +62,12 @@ const RecordingOverlay: React.FC = () => {
 
         smoothedLevelsRef.current = smoothed;
         setLevels(smoothed.slice(0, 9));
-      });
+      }),
+    ];
 
-      // Cleanup function
-      return () => {
-        unlistenShow();
-        unlistenHide();
-        unlistenLevel();
-        unlistenPartial();
-      };
+    return () => {
+      unlistenPromises.forEach((p) => p.then((unlisten) => unlisten()));
     };
-
-    setupEventListeners();
   }, []);
 
   const getIcon = () => {

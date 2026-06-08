@@ -472,15 +472,27 @@ impl ShortcutAction for TranscribeAction {
                 let language = settings.selected_language.clone();
                 std::thread::spawn(move || {
                     const MIN_SAMPLES: usize = 8000; // ~0.5s @ 16kHz before previewing
+                                                     // Cap the preview window so per-tick re-transcription cost stays
+                                                     // bounded on long recordings. The final transcription still uses
+                                                     // the recorder's full buffer, so nothing is lost in the output.
+                    const MAX_PREVIEW_SAMPLES: usize = 16000 * 15; // last ~15s
                     let mut last = String::new();
                     while rm_preview.is_recording() {
                         std::thread::sleep(std::time::Duration::from_millis(600));
+                        // Recording may have stopped during the sleep; skip the work
+                        // so we don't contend with the final transcription thread.
+                        if !rm_preview.is_recording() {
+                            break;
+                        }
                         if !tm_preview.supports_streaming_preview() {
                             continue;
                         }
-                        let snapshot = rm_preview.live_snapshot();
+                        let mut snapshot = rm_preview.live_snapshot();
                         if snapshot.len() < MIN_SAMPLES {
                             continue;
+                        }
+                        if snapshot.len() > MAX_PREVIEW_SAMPLES {
+                            snapshot = snapshot[snapshot.len() - MAX_PREVIEW_SAMPLES..].to_vec();
                         }
                         if let Some(text) = tm_preview.preview_transcribe(&snapshot, &language) {
                             let trimmed = text.trim();
